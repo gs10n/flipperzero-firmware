@@ -1,6 +1,9 @@
 #include "em4305.h"
 #include <furi.h>
 #include <furi_hal_rfid.h>
+#include <toolbox/protocols/protocol_dict.h>
+#include <lfrfid/lfrfid_worker.h>
+#include <lfrfid/protocols/protocol_em4305.h>
 
 #define TAG "EM4305"
 
@@ -13,6 +16,8 @@
 
 #define EM4305_TIMING_POWER_CHECK  (1480)
 #define EM4305_TIMING_EEPROM_WRITE (9340)
+
+#define EM4305_READ_TIMEOUT_US (50000)
 
 static bool em4305_line_parity(uint8_t data) {
     uint8_t parity = 0;
@@ -99,6 +104,19 @@ static void em4305_field_stop() {
     furi_delay_us(EM4305_FIELD_STOP_ON_CYCLES * 8);
 }
 
+static void em4305_write_address(uint8_t address) {
+    bool address_parity = 0;
+    for(uint8_t i = 0; i < 4; i++) {
+        bool bit = (address >> i) & 1;
+        em4305_write_bit(bit);
+        address_parity ^= bit;
+    }
+
+    em4305_write_bit(0);
+    em4305_write_bit(0);
+    em4305_write_bit(address_parity);
+}
+
 static void em4305_write_word(uint8_t address, uint32_t data) {
     // parity
     uint64_t data_with_parity = em4305_prepare_data(data);
@@ -116,14 +134,7 @@ static void em4305_write_word(uint8_t address, uint32_t data) {
     em4305_write_opcode(EM4x05_OPCODE_WRITE);
 
     // address
-    bool address_parity = 0;
-    for(uint8_t i = 0; i < 4; i++) {
-        em4305_write_bit((address >> (i)) & 1);
-        address_parity ^= (address >> (i)) & 1;
-    }
-    em4305_write_bit(0);
-    em4305_write_bit(0);
-    em4305_write_bit(address_parity);
+    em4305_write_address(address);
 
     // data
     for(uint8_t i = 0; i < 45; i++) {
@@ -133,6 +144,76 @@ static void em4305_write_word(uint8_t address, uint32_t data) {
     // wait for power check and eeprom write
     furi_delay_us(EM4305_TIMING_POWER_CHECK);
     furi_delay_us(EM4305_TIMING_EEPROM_WRITE);
+}
+
+typedef struct {
+    ProtocolDict* dict;
+    volatile bool done;
+    volatile uint32_t data;
+} EM4305ReadCaptureContext;
+
+static void em4305_read_capture(bool level, uint32_t duration, void* context) {
+    EM4305ReadCaptureContext* ctx = context;
+    if(ctx->done) return;
+
+    ProtocolId protocol = protocol_dict_decoders_feed_by_feature(ctx->dict, LFRFIDFeatureASK, level, duration);
+    if(protocol != PROTOCOL_NO) {
+        uint8_t data[4] = {0};
+        protocol_dict_get_data(ctx->dict, protocol, data, sizeof(data));
+        ctx->data = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) | ((uint32_t)data[2] << 8) |
+                    data[3];
+        FURI_SW_MEMBARRIER();
+        ctx->done = true;
+    }
+}
+
+bool em4305_read_word(uint8_t address, uint32_t* data_out) {
+    if(!data_out || address >= EM4x05_WORD_COUNT) return false;
+
+    const ProtocolBase* const read_protocols[] = {&protocol_em4305_manchester, &protocol_em4305_biphase};
+    ProtocolDict* dict = protocol_dict_alloc(read_protocols, COUNT_OF(read_protocols));
+    LFRFIDWorker* worker = lfrfid_worker_alloc(dict);
+
+    lfrfid_worker_start_thread(worker);
+
+    EM4305ReadCaptureContext ctx = {
+        .dict = dict,
+        .done = false,
+        .data = 0,
+    };
+
+    protocol_dict_decoders_start(dict);
+    em4305_start();
+
+    furi_hal_rfid_tim_read_capture_start(em4305_read_capture, &ctx);
+
+    FURI_CRITICAL_ENTER();
+    furi_delay_us(8000);
+    em4305_field_stop();
+    em4305_write_bit(0);
+    em4305_write_opcode(EM4x05_OPCODE_READ);
+    em4305_write_address(address);
+    FURI_CRITICAL_EXIT();
+
+    uint32_t timeout = furi_get_tick() + furi_ms_to_ticks(EM4305_READ_TIMEOUT_US / 1000 + 1);
+    while(!ctx.done && furi_get_tick() < timeout) {
+        furi_delay_us(100);
+    }
+
+    furi_hal_rfid_tim_read_capture_stop();
+    em4305_stop();
+
+    lfrfid_worker_stop(worker);
+    lfrfid_worker_stop_thread(worker);
+    lfrfid_worker_free(worker);
+
+    if(ctx.done) {
+        *data_out = ctx.data;
+    }
+
+    protocol_dict_free(dict);
+
+    return ctx.done;
 }
 
 void em4305_write(LFRFIDEM4305* data) {

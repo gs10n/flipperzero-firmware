@@ -1,5 +1,6 @@
 #include "lfrfid_protocols.h"
 #include "protocol_em4100.h"
+#include "protocol_em4305.h"
 #include "protocol_electra.h"
 #include "protocol_h10301.h"
 #include "protocol_idteck.h"
@@ -26,6 +27,8 @@ const ProtocolBase* const lfrfid_protocols[] = {
     [LFRFIDProtocolEM4100] = &protocol_em4100,
     [LFRFIDProtocolEM410032] = &protocol_em4100_32,
     [LFRFIDProtocolEM410016] = &protocol_em4100_16,
+    [LFRFIDProtocolEM4305] = &protocol_em4305_manchester,
+    [LFRFIDProtocolEM4305Biphase] = &protocol_em4305_biphase,
     [LFRFIDProtocolElectra] = &protocol_electra,
     [LFRFIDProtocolH10301] = &protocol_h10301,
     [LFRFIDProtocolIdteck] = &protocol_idteck,

@@ -50,6 +50,15 @@ typedef struct {
     uint16_t mask; /**< Word mask */
 } LFRFIDEM4305;
 
+/** Read EM4305 tag word
+ *
+ * @param      address   Word address, 0..15
+ * @param      data_out  Pointer to result word
+ *
+ * @return true when word is read successfully
+ */
+bool em4305_read_word(uint8_t address, uint32_t* data_out);
+
 /** Write EM4305 tag data to tag
  *
  * @param      data  The data to write (mask is taken from that data)

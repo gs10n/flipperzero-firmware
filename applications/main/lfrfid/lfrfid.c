@@ -51,6 +51,11 @@ static LfRfid* lfrfid_alloc(void) {
 
     lfrfid->lfworker = lfrfid_worker_alloc(lfrfid->dict);
 
+    lfrfid->em4305_address_input = 0;
+    lfrfid->em4305_address = 0;
+    lfrfid->em4305_data = 0;
+    lfrfid->em4305_read_success = false;
+
     lfrfid->view_dispatcher = view_dispatcher_alloc();
     lfrfid->scene_manager = scene_manager_alloc(&lfrfid_scene_handlers, lfrfid);
     view_dispatcher_set_event_callback_context(lfrfid->view_dispatcher, lfrfid);

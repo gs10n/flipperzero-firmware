@@ -5,6 +5,7 @@ typedef enum {
     SubmenuIndexASK,
     SubmenuIndexPSK,
     SubmenuIndexRAW,
+    SubmenuIndexReadEM4305,
 } SubmenuIndex;
 
 static void lfrfid_scene_extra_actions_submenu_callback(void* context, uint32_t index) {
@@ -27,6 +28,13 @@ void lfrfid_scene_extra_actions_on_enter(void* context) {
         submenu,
         "Read PSK (Indala)",
         SubmenuIndexPSK,
+        lfrfid_scene_extra_actions_submenu_callback,
+        app);
+
+    submenu_add_item(
+        submenu,
+        "Read EM4305",
+        SubmenuIndexReadEM4305,
         lfrfid_scene_extra_actions_submenu_callback,
         app);
 
@@ -67,6 +75,9 @@ bool lfrfid_scene_extra_actions_on_event(void* context, SceneManagerEvent event)
             consumed = true;
         } else if(event.event == SubmenuIndexRAW) {
             scene_manager_next_scene(app->scene_manager, LfRfidSceneRawName);
+            consumed = true;
+        } else if(event.event == SubmenuIndexReadEM4305) {
+            scene_manager_next_scene(app->scene_manager, LfRfidSceneReadEm4305);
             consumed = true;
         }
         scene_manager_set_scene_state(app->scene_manager, LfRfidSceneExtraActions, event.event);
