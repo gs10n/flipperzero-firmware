@@ -53,11 +53,8 @@ typedef struct {
 /** Read EM4305 tag word
  *
  * @param      address   Word address, 0..15
- * @param      data_out  Pointer to result word
- *
- * @return true when word is read successfully
  */
-bool em4305_read_word(uint8_t address, uint32_t* data_out);
+void em4305_read_word(uint8_t address);
 
 /** Write EM4305 tag data to tag
  *

@@ -1,64 +1,97 @@
 #include "../lfrfid_i.h"
-#include <lfrfid/tools/em4305.h>
+#include <dolphin/dolphin.h>
 
-#define EM4305_READ_RETRY_DELAY_MS (100)
+static const NotificationSequence sequence_blink_set_yellow = {
+    &message_blink_set_color_yellow,
+    NULL,
+};
 
-typedef struct {
-    FuriTimer* timer;
-    bool reading;
-} LfRfidReadEm4305State;
+static const NotificationSequence sequence_blink_set_green = {
+    &message_blink_set_color_green,
+    NULL,
+};
 
-static void lfrfid_scene_read_em4305_timer_callback(void* context) {
+static const NotificationSequence sequence_blink_set_cyan = {
+    &message_blink_set_color_cyan,
+    NULL,
+};
+
+static void
+    lfrfid_read_em4305_callback(LFRFIDWorkerReadResult result, ProtocolId protocol, void* context) {
     LfRfid* app = context;
-    view_dispatcher_send_custom_event(app->view_dispatcher, LfRfidEventReadDone);
+    uint32_t event = 0;
+
+    if(result == LFRFIDWorkerReadSenseStart) {
+        event = LfRfidEventReadSenseStart;
+    } else if(result == LFRFIDWorkerReadSenseEnd) {
+        event = LfRfidEventReadSenseEnd;
+    } else if(result == LFRFIDWorkerReadSenseCardStart) {
+        event = LfRfidEventReadSenseCardStart;
+    } else if(result == LFRFIDWorkerReadSenseCardEnd) {
+        event = LfRfidEventReadSenseCardEnd;
+    } else if(result == LFRFIDWorkerReadDone) {
+        event = LfRfidEventReadDone;
+        app->protocol_id_next = protocol;
+    } else if(result == LFRFIDWorkerReadStartASK) {
+        event = LfRfidEventReadStartASK;
+    } else if(result == LFRFIDWorkerReadStartPSK) {
+        event = LfRfidEventReadStartPSK;
+    } else {
+        return;
+    }
+
+    view_dispatcher_send_custom_event(app->view_dispatcher, event);
 }
 
 void lfrfid_scene_read_em4305_on_enter(void* context) {
     LfRfid* app = context;
-    ByteInput* byte_input = app->byte_input;
 
-    LfRfidReadEm4305State* state = malloc(sizeof(LfRfidReadEm4305State));
-    state->timer = furi_timer_alloc(lfrfid_scene_read_em4305_timer_callback, FuriTimerTypeOnce, app);
-    state->reading = false;
-    scene_manager_set_scene_state(app->scene_manager, LfRfidSceneReadEm4305, (uint32_t)state);
+    if(app->read_type == LFRFIDWorkerReadTypePSKOnly) {
+        lfrfid_view_read_set_read_mode(app->read_view, LfRfidReadPskOnly);
+    } else if(app->read_type == LFRFIDWorkerReadTypeASKOnly) {
+        lfrfid_view_read_set_read_mode(app->read_view, LfRfidReadAskOnly);
+    }
 
-    app->em4305_address_input = app->em4305_address;
+    lfrfid_worker_start_thread(app->lfworker);
+    lfrfid_worker_read_start(app->lfworker, app->read_type, lfrfid_read_em4305_callback, app);
 
-    byte_input_set_header_text(byte_input, "EM4305 Address (0-0F)");
-    byte_input_set_result_callback(
-        byte_input, lfrfid_text_input_callback, NULL, app, &app->em4305_address_input, 1);
+    notification_message(app->notifications, &sequence_blink_start_cyan);
 
-    view_dispatcher_switch_to_view(app->view_dispatcher, LfRfidViewByteInput);
+    view_dispatcher_switch_to_view(app->view_dispatcher, LfRfidViewRead);
 }
 
 bool lfrfid_scene_read_em4305_on_event(void* context, SceneManagerEvent event) {
     LfRfid* app = context;
-    Popup* popup = app->popup;
-    LfRfidReadEm4305State* state =
-        (LfRfidReadEm4305State*)scene_manager_get_scene_state(app->scene_manager, LfRfidSceneReadEm4305);
     bool consumed = false;
 
-    furi_assert(state);
-
     if(event.type == SceneManagerEventTypeCustom) {
-        if(event.event == LfRfidEventNext) {
-            app->em4305_address = app->em4305_address_input & 0x0F;
-
-            popup_set_icon(popup, 0, 8, &I_NFC_manual_60x50);
-            popup_set_header(popup, "Reading EM4305", 94, 16, AlignCenter, AlignTop);
-            lfrfid_text_store_set(app, "Address: %u", app->em4305_address);
-            popup_set_text(popup, app->text_store, 94, 34, AlignCenter, AlignTop);
-            view_dispatcher_switch_to_view(app->view_dispatcher, LfRfidViewPopup);
-
-            state->reading = true;
-            furi_timer_start(state->timer, 1);
+        if(event.event == LfRfidEventReadSenseStart) {
+            notification_message(app->notifications, &sequence_blink_set_yellow);
             consumed = true;
-        } else if(event.event == LfRfidEventReadDone && state->reading) {
-            app->em4305_read_success = em4305_read_word(app->em4305_address, &app->em4305_data);
-            if(app->em4305_read_success) {
-                scene_manager_next_scene(app->scene_manager, LfRfidSceneReadEm4305Result);
-            } else {
-                furi_timer_start(state->timer, EM4305_READ_RETRY_DELAY_MS);
+        } else if(event.event == LfRfidEventReadSenseCardStart) {
+            /* transmit command here? */
+            notification_message(app->notifications, &sequence_blink_set_green);
+            consumed = true;
+        } else if(
+            (event.event == LfRfidEventReadSenseEnd) ||
+            (event.event == LfRfidEventReadSenseCardEnd)) {
+            notification_message(app->notifications, &sequence_blink_set_cyan);
+            consumed = true;
+        } else if(event.event == LfRfidEventReadDone) {
+            app->protocol_id = app->protocol_id_next;
+            notification_message(app->notifications, &sequence_success);
+            furi_string_reset(app->file_name);
+            scene_manager_next_scene(app->scene_manager, LfRfidSceneReadSuccess);
+            dolphin_deed(DolphinDeedRfidReadSuccess);
+            consumed = true;
+        } else if(event.event == LfRfidEventReadStartPSK) {
+            if(app->read_type == LFRFIDWorkerReadTypeAuto) {
+                lfrfid_view_read_set_read_mode(app->read_view, LfRfidReadPsk);
+            }
+            consumed = true;
+        } else if(event.event == LfRfidEventReadStartASK) {
+            if(app->read_type == LFRFIDWorkerReadTypeAuto) {
+                lfrfid_view_read_set_read_mode(app->read_view, LfRfidReadAsk);
             }
             consumed = true;
         }
@@ -69,15 +102,8 @@ bool lfrfid_scene_read_em4305_on_event(void* context, SceneManagerEvent event) {
 
 void lfrfid_scene_read_em4305_on_exit(void* context) {
     LfRfid* app = context;
-
-    LfRfidReadEm4305State* state =
-        (LfRfidReadEm4305State*)scene_manager_get_scene_state(app->scene_manager, LfRfidSceneReadEm4305);
-    furi_assert(state);
-
-    furi_timer_stop(state->timer);
-    furi_timer_free(state->timer);
-    free(state);
-
-    scene_manager_set_scene_state(app->scene_manager, LfRfidSceneReadEm4305, 0);
+    notification_message(app->notifications, &sequence_blink_stop);
     popup_reset(app->popup);
+    lfrfid_worker_stop(app->lfworker);
+    lfrfid_worker_stop_thread(app->lfworker);
 }

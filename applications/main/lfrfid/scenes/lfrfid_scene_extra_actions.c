@@ -78,6 +78,7 @@ bool lfrfid_scene_extra_actions_on_event(void* context, SceneManagerEvent event)
             consumed = true;
         } else if(event.event == SubmenuIndexReadEM4305) {
             scene_manager_next_scene(app->scene_manager, LfRfidSceneReadEm4305);
+            dolphin_deed(DolphinDeedRfidRead);
             consumed = true;
         }
         scene_manager_set_scene_state(app->scene_manager, LfRfidSceneExtraActions, event.event);
