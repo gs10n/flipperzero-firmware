@@ -99,6 +99,19 @@ static void em4305_field_stop() {
     furi_delay_us(EM4305_FIELD_STOP_ON_CYCLES * 8);
 }
 
+static void em4305_write_address(uint8_t address) {
+    bool address_parity = 0;
+    for(uint8_t i = 0; i < 4; i++) {
+        bool bit = (address >> i) & 1;
+        em4305_write_bit(bit);
+        address_parity ^= bit;
+    }
+
+    em4305_write_bit(0);
+    em4305_write_bit(0);
+    em4305_write_bit(address_parity);
+}
+
 static void em4305_write_word(uint8_t address, uint32_t data) {
     // parity
     uint64_t data_with_parity = em4305_prepare_data(data);
@@ -116,14 +129,7 @@ static void em4305_write_word(uint8_t address, uint32_t data) {
     em4305_write_opcode(EM4x05_OPCODE_WRITE);
 
     // address
-    bool address_parity = 0;
-    for(uint8_t i = 0; i < 4; i++) {
-        em4305_write_bit((address >> (i)) & 1);
-        address_parity ^= (address >> (i)) & 1;
-    }
-    em4305_write_bit(0);
-    em4305_write_bit(0);
-    em4305_write_bit(address_parity);
+    em4305_write_address(address);
 
     // data
     for(uint8_t i = 0; i < 45; i++) {
@@ -133,6 +139,18 @@ static void em4305_write_word(uint8_t address, uint32_t data) {
     // wait for power check and eeprom write
     furi_delay_us(EM4305_TIMING_POWER_CHECK);
     furi_delay_us(EM4305_TIMING_EEPROM_WRITE);
+}
+
+void em4305_read_word(uint8_t address) {
+    if(address >= EM4x05_WORD_COUNT) return;
+
+    FURI_CRITICAL_ENTER();
+    furi_delay_us(8000);
+    em4305_field_stop();
+    em4305_write_bit(0);
+    em4305_write_opcode(EM4x05_OPCODE_READ);
+    em4305_write_address(address);
+    FURI_CRITICAL_EXIT();
 }
 
 void em4305_write(LFRFIDEM4305* data) {

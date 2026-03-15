@@ -97,6 +97,11 @@ struct LfRfid {
     uint8_t* old_key_data;
     uint8_t* new_key_data;
 
+    uint8_t em4305_address_input;
+    uint8_t em4305_address;
+    uint32_t em4305_data;
+    bool em4305_read_success;
+
     RpcAppSystem* rpc_ctx;
     LfRfidRpcState rpc_state;
 

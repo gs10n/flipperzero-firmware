@@ -12,6 +12,8 @@ typedef enum {
     LFRFIDProtocolEM4100,
     LFRFIDProtocolEM410032,
     LFRFIDProtocolEM410016,
+    LFRFIDProtocolEM4305,
+    LFRFIDProtocolEM4305Biphase,
     LFRFIDProtocolElectra,
     LFRFIDProtocolH10301,
     LFRFIDProtocolIdteck,
