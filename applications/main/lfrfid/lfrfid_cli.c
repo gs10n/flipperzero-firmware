@@ -1,6 +1,8 @@
 #include <furi.h>
 #include <furi_hal.h>
 #include <stdarg.h>
+#include <stdlib.h>
+#include <lfrfid/tools/em4305.h>
 #include <cli/cli_main_commands.h>
 #include <lib/toolbox/args.h>
 #include <lib/lfrfid/lfrfid_worker.h>
@@ -17,6 +19,7 @@
 
 static void lfrfid_cli_print_usage(void) {
     printf("Usage:\r\n");
+    printf("rfid em4305_read <word 0-15>                 - capture EM4305 READ response\r\n");
     printf("rfid read <optional: normal | indala>         - read in ASK/PSK mode\r\n");
     printf("rfid <write | emulate> <key_type> <key_data>  - write or emulate a card\r\n");
     printf("rfid raw_read <ask | psk> <filename>          - read and save raw data to a file\r\n");
@@ -536,6 +539,184 @@ static void lfrfid_cli_raw_emulate(PipeSide* pipe, FuriString* args) {
     furi_string_free(filepath);
 }
 
+// RF/32 bi-phase at 125 kHz. A zero has two short runs, a one has one long run.
+// Each H is included in the following P. The detector stretches high pulses
+// and shortens low pulses, so use separate thresholds for the two polarities.
+static bool lfrfid_cli_em4305_biphase(
+    const EM4305RxSample* samples,
+    size_t count,
+    uint8_t* bits) {
+    size_t n = 0;
+    bool half = false;
+    for(size_t i = 0; i + 1 < count && n < 53; i += 2) {
+        if(!samples[i].level || samples[i + 1].level) return false;
+        uint32_t high = samples[i].duration;
+        uint32_t period = samples[i + 1].duration;
+        if(high < 100 || high > 410 || period <= high || period > 560) return false;
+        uint32_t low = period - high;
+        if(low > 300) return false;
+
+        const bool long_run[2] = {high > 250, low > 128};
+        uint32_t nominal = 128U * (2U + long_run[0] + long_run[1]);
+        if(period < nominal - 48 || period > nominal + 48) return false;
+
+        for(size_t j = 0; j < 2 && n < 53; j++) {
+            if(long_run[j]) {
+                if(half) return false;
+                bits[n++] = 1;
+            } else {
+                half = !half;
+                if(!half) bits[n++] = 0;
+            }
+        }
+    }
+
+    return n == 53;
+}
+
+// RF/64 Manchester at 125 kHz. The first rising edge occurs in the middle
+// of the first zero of the OK preamble. Its preceding low is part of the
+// turnaround interval, so only its level is known.
+static bool lfrfid_cli_em4305_manchester(
+    const EM4305RxSample* samples,
+    size_t count,
+    uint8_t* bits) {
+    uint8_t levels[106] = {0};
+    size_t n = 1;
+    for(size_t i = 0; i + 1 < count && n < sizeof(levels); i += 2) {
+        if(!samples[i].level || samples[i + 1].level) return false;
+        uint32_t high = samples[i].duration;
+        uint32_t period = samples[i + 1].duration;
+        if(period <= high || period > 1104 || high < 160 || high > 720) return false;
+        uint32_t low = period - high;
+        if(low < 32 || low > 600) return false;
+
+        // Round each rising-to-rising period to 2, 3 or 4 half bits.
+        // Use the high width to disambiguate the two 3-half-bit patterns.
+        size_t units = (period + 128) / 256;
+        if(units < 2 || units > 4) return false;
+        uint32_t nominal = units * 256;
+        if(period < nominal - 80 || period > nominal + 80) return false;
+        size_t high_units = (units == 4 || (units == 3 && high > 480)) ? 2 : 1;
+        for(size_t j = 0; j < units && n < sizeof(levels); j++) {
+            levels[n++] = j < high_units;
+        }
+    }
+    if(n != sizeof(levels)) return false;
+    for(size_t i = 0; i < 53; i++) {
+        if(levels[2 * i] == levels[2 * i + 1]) return false;
+        bits[i] = levels[2 * i];
+    }
+    return true;
+}
+
+// 8 OK, 4 x (8 data + parity), 8 column parity, 1 stop.
+static bool lfrfid_cli_em4305_validate(const uint8_t* bits, uint32_t* word) {
+    if(bits[52]) return false;
+    uint8_t preamble = 0;
+    for(size_t i = 0; i < 8; i++) {
+        preamble = (preamble << 1) | bits[i];
+    }
+    if(preamble != 0x0A) return false;
+
+    uint32_t value = 0;
+    uint8_t columns = 0;
+    for(size_t row = 0; row < 4; row++) {
+        const uint8_t* data = &bits[8 + 9 * row];
+        uint8_t byte = 0;
+        uint8_t parity = data[8];
+        for(size_t col = 0; col < 8; col++) {
+            byte |= data[col] << col;
+            parity ^= data[col];
+        }
+        if(parity) return false;
+        columns ^= byte;
+        value |= (uint32_t)byte << (8 * row);
+    }
+    for(size_t col = 0; col < 8; col++) {
+        if(bits[44 + col] != ((columns >> col) & 1U)) return false;
+    }
+    *word = value;
+    return true;
+}
+
+static void lfrfid_cli_em4305_result(const EM4305RxCapture* rx, unsigned int address) {
+    // Skip startup edges. Limit the search to the start of the capture so
+    // the subsequent repeating FDX-B data cannot be mistaken for a reply.
+    const size_t count = rx->count;
+    for(size_t start = 0; start < 8 && start < count; start++) {
+        uint32_t word;
+        uint8_t bits[53];
+        const EM4305RxSample* samples = &rx->samples[start];
+        const char* mode;
+        if(lfrfid_cli_em4305_biphase(samples, count - start, bits) &&
+           lfrfid_cli_em4305_validate(bits, &word)) {
+            mode = "RF/32 bi-phase";
+        } else if(
+            lfrfid_cli_em4305_manchester(samples, count - start, bits) &&
+            lfrfid_cli_em4305_validate(bits, &word)) {
+            mode = "RF/64 Manchester";
+        } else {
+            continue;
+        }
+
+        char binary[33];
+        for(size_t i = 0; i < 32; i++) {
+            binary[i] = ((word >> (31 - i)) & 1U) ? '1' : '0';
+        }
+        binary[32] = '\0';
+        printf(
+            "Word %u: 0x%08lX  %s  (%s, parity OK)\r\n",
+            address,
+            (unsigned long)word,
+            binary,
+            mode);
+        return;
+    }
+    printf("Word %u: no valid RF/32 bi-phase or RF/64 Manchester READ response\r\n", address);
+}
+
+static void lfrfid_cli_em4305_read(FuriString* args) {
+    furi_string_trim(args);
+    const char* arg = furi_string_get_cstr(args);
+    unsigned int address = 0;
+    bool valid = *arg != '\0';
+    for(; *arg; ++arg) {
+        if(*arg < '0' || *arg > '9') {
+            valid = false;
+            break;
+        }
+        address = address * 10U + (unsigned int)(*arg - '0');
+        if(address >= EM4x05_WORD_COUNT) {
+            valid = false;
+            break;
+        }
+    }
+    if(!valid) {
+        printf("Usage: rfid em4305_read <word 0-15>\r\n");
+        return;
+    }
+
+    EM4305RxCapture* rx = malloc(sizeof(EM4305RxCapture));
+    if(!rx) {
+        printf("Unable to allocate capture buffer\r\n");
+        return;
+    }
+
+    printf("Sending EM4305 READ command (word %u)...\r\n", address);
+    em4305_read_capture((uint8_t)address, rx);
+    const uint16_t count = rx->count;
+    for(uint16_t i = 0; i < count; i++) {
+        const EM4305RxSample* sample = &rx->samples[i];
+        printf("%c%lu", sample->level ? 'H' : 'P', (unsigned long)sample->duration);
+        if((i + 1) % 16 == 0 || i + 1 == count) printf("\r\n");
+    }
+    if(rx->overflow) printf("RX buffer overflow\r\n");
+    printf("Captured %u samples\r\n", (unsigned int)count);
+    lfrfid_cli_em4305_result(rx, address);
+    free(rx);
+}
+
 static void execute(PipeSide* pipe, FuriString* args, void* context) {
     UNUSED(context);
     FuriString* cmd;
@@ -547,7 +728,9 @@ static void execute(PipeSide* pipe, FuriString* args, void* context) {
         return;
     }
 
-    if(furi_string_cmp_str(cmd, "read") == 0) {
+    if(furi_string_cmp_str(cmd, "em4305_read") == 0) {
+        lfrfid_cli_em4305_read(args);
+    } else if(furi_string_cmp_str(cmd, "read") == 0) {
         lfrfid_cli_read(pipe, args);
     } else if(furi_string_cmp_str(cmd, "write") == 0) {
         lfrfid_cli_write(pipe, args);

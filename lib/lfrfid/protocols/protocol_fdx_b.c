@@ -298,9 +298,9 @@ void protocol_fdx_b_render_data(ProtocolFDXB* protocol, FuriString* result) {
 
     furi_string_printf(
         result,
-        "ID: %03hu-%012llu\n"
-        "Country Code: %hu\n"
-        "Country: %s\n"
+        "ID: %03hu-%012llu\r\n"
+        "Country Code: %hu\r\n"
+        "Country: %s\r\n"
         "Temperature: ",
         country_code,
         national_code,
@@ -321,14 +321,14 @@ void protocol_fdx_b_render_data(ProtocolFDXB* protocol, FuriString* result) {
 
     furi_string_cat_printf(
         result,
-        "\n"
-        "Animal: %s\n"
-        "Visual Start Digit: %hu\n"
-        "Replacement Number: %hu\n"
-        "User Info: %hhX\n"
-        "Data Block: %s\n"
-        "RUDI Bit: %s\n"
-        "RFU: %hhX\n",
+        "\r\n"
+        "Animal: %s\r\n"
+        "Visual Start Digit: %hu\r\n"
+        "Replacement Number: %hu\r\n"
+        "User Info: %hhX\r\n"
+        "Data Block: %s\r\n"
+        "RUDI Bit: %s\r\n"
+        "RFU: %hhX\r\n",
         animal_flag ? "Yes" : "No",
         visual_start_digit,
         replacement_number,
@@ -352,7 +352,7 @@ void protocol_fdx_b_render_brief_data(ProtocolFDXB* protocol, FuriString* result
     furi_record_close(RECORD_STORAGE);
     furi_string_printf(
         result,
-        "ID: %03hu-%012llu\n"
+        "ID: %03hu-%012llu\r\n"
         "Country: %hu %s; Temp.: ",
         country_code,
         national_code,

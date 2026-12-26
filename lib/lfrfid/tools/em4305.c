@@ -99,6 +99,52 @@ static void em4305_field_stop() {
     furi_delay_us(EM4305_FIELD_STOP_ON_CYCLES * 8);
 }
 
+static void em4305_send_address(uint8_t address) {
+    bool address_parity = 0;
+    for(uint8_t i = 0; i < 4; i++) {
+        em4305_write_bit((address >> (i)) & 1);
+        address_parity ^= (address >> (i)) & 1;
+    }
+    em4305_write_bit(0);
+    em4305_write_bit(0);
+    em4305_write_bit(address_parity);
+}
+
+static void em4305_rx_callback(bool level, uint32_t duration, void* context) {
+    EM4305RxCapture* rx = context;
+    uint16_t index = rx->count;
+    if(index < EM4305_RX_MAX_SAMPLES) {
+        rx->samples[index].level = level;
+        rx->samples[index].duration = duration;
+        rx->count = index + 1;
+    } else {
+        rx->overflow = true;
+    }
+}
+
+void em4305_read_capture(uint8_t address, EM4305RxCapture* rx) {
+    furi_check(rx && address < EM4x05_WORD_COUNT);
+    rx->count = 0;
+    rx->overflow = false;
+
+    furi_hal_rfid_tim_read_start(125000, 0.5);
+    furi_hal_rfid_pin_pull_pulldown();
+    furi_delay_ms(2000);
+
+    FURI_CRITICAL_ENTER();
+    em4305_field_stop();
+    em4305_write_bit(0); // Start
+    // READ is 100 in transmission order. The helper shifts LSB first and adds parity.
+    em4305_write_opcode(0b001);
+    em4305_send_address(address);
+    furi_hal_rfid_tim_read_capture_start(em4305_rx_callback, rx);
+    FURI_CRITICAL_EXIT();
+
+    furi_delay_ms(50);
+    furi_hal_rfid_tim_read_capture_stop();
+    em4305_stop();
+}
+
 static void em4305_write_word(uint8_t address, uint32_t data) {
     // parity
     uint64_t data_with_parity = em4305_prepare_data(data);
@@ -116,14 +162,7 @@ static void em4305_write_word(uint8_t address, uint32_t data) {
     em4305_write_opcode(EM4x05_OPCODE_WRITE);
 
     // address
-    bool address_parity = 0;
-    for(uint8_t i = 0; i < 4; i++) {
-        em4305_write_bit((address >> (i)) & 1);
-        address_parity ^= (address >> (i)) & 1;
-    }
-    em4305_write_bit(0);
-    em4305_write_bit(0);
-    em4305_write_bit(address_parity);
+    em4305_send_address(address);
 
     // data
     for(uint8_t i = 0; i < 45; i++) {

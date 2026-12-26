@@ -50,6 +50,22 @@ typedef struct {
     uint16_t mask; /**< Word mask */
 } LFRFIDEM4305;
 
+#define EM4305_RX_MAX_SAMPLES 1024
+
+typedef struct {
+    bool level; /**< True for high time, false for rising-to-rising period. */
+    uint32_t duration; /**< Microseconds. */
+} EM4305RxSample;
+
+typedef struct {
+    volatile uint16_t count;
+    volatile bool overflow;
+    EM4305RxSample samples[EM4305_RX_MAX_SAMPLES];
+} EM4305RxCapture;
+
+/** Send READ for word 0..15 and collect raw timings in a caller-provided buffer. */
+void em4305_read_capture(uint8_t address, EM4305RxCapture* rx);
+
 /** Write EM4305 tag data to tag
  *
  * @param      data  The data to write (mask is taken from that data)
